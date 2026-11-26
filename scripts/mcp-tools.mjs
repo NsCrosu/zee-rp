@@ -9,8 +9,9 @@ import { fileURLToPath } from 'node:url';
 import { listCommands } from './registry.mjs';
 import { assertNotProtected, assertWritable, AxureSession, resolveWorkDir } from './engine.mjs';
 import { spawnPythonSync } from './python.mjs';
-import { readRp } from './rp-read.mjs';
+import { readRp, widgetTextBlock, isContainedRichTextPanel } from './rp-read.mjs';
 import { readRecords, encodeRecord, replaceRecord } from './rp-records.mjs';
+import { isRp8Zip } from './rp8-container.mjs';
 import { parsePayload, encodePayload, field, walkNodes } from './parse-payload.mjs';
 import { setWidgetRichText } from './set-widget-richtext.mjs';
 import { setWidgetNames } from './name-widget.mjs';
@@ -407,7 +408,7 @@ function nestedInteractions(graph, widget) {
     return [{ event: eventNames.get(eventType) ?? `Event(${eventType})`, eventType, disabled: field(event.body, 'Disabled')?.value === true,
       cases: children(en).map(cn => {
         const kase = target(cn);
-        return { description: field(kase?.body ?? {}, 'Description')?.text ?? '', disabled: field(kase?.body ?? {}, 'Disabled')?.value === true,
+        return { description: field(kase?.body ?? {}, 'Description')?.text ?? '', disabled: field(kase?.body ?? {}, 'Disabled')?.value === true || field(kase?.body ?? {}, 'IsEnabled')?.value === false,
           actions: children(cn).map(an => target(an)).filter(Boolean).map(action => {
             const type = action.className.replace(/^Axure:/, '');
             return { id: action.id, type, human: type, disabled: field(action.body, 'Disabled')?.value === true, parameters: scalar(action.body, graph) };
@@ -434,13 +435,17 @@ function widgetIndex(state) {
   for (const p of rp.pages) for (const w of p.widgets) add({ ...w, page: p.name, record: p.record, fullText: w.text ?? '', container: [] });
   for (const w of rp.containedWidgets) add({ ...w, page: pagesByKey.get(packages.get(w.record)?.path.split('/')[0]) ?? null, fullText: w.text ?? '' });
   // 母版定义单独标注；不会把定义当成某个页面的实例，避免改错共享内容。
+  const docRecord = rp.packages.find(p => p.className === 'Axure:DesignDocument');
+  const docGuids = docRecord ? (graphs.get(docRecord.record)?.roots?.find(n => n.tag === 0x1e)?.values ?? []) : [];
+  const masterNameByGuid = new Map(rp.sitemap.masters.map(m => [docGuids[m.guidIndex - 1], m.name]).filter(([g]) => Boolean(g)));
   for (const pack of rp.packages.filter(p => p.className === 'Axure:Master')) {
     const graph = graphs.get(pack.record);
     if (!graph) continue;
     const master = [...graph.objects.values()].find(o => o.className === 'Axure:Master');
     const diagram = graph.objects.get(field(master?.body ?? {}, 'diagram')?.value);
-    const masterName = field(master?.body ?? {}, 'Name')?.text ?? field(diagram?.body ?? {}, 'Name')?.text ?? `记录${pack.record}`;
-    for (const w of graph.objects.values()) if (w.className.startsWith('Axure:DiagramObject:')) {
+    const pkgGuid = graph.roots.find(n => n.tag === 0x1e)?.values?.[1];
+    const masterName = field(master?.body ?? {}, 'Name')?.text ?? field(master?.body ?? {}, 'name')?.text ?? field(diagram?.body ?? {}, 'Name')?.text ?? masterNameByGuid.get(pkgGuid) ?? `记录${pack.record}`;
+    for (const w of graph.objects.values()) if (w.className.startsWith('Axure:DiagramObject:') && !isContainedRichTextPanel(w)) {
       const style = graph.objects.get(field(w.body, 'MyStyle')?.value);
       const geo = { x: null, y: null, w: null, h: null };
       for (const prop of field(style?.body ?? {}, 'PropList')?.items ?? []) {
@@ -449,7 +454,7 @@ function widgetIndex(state) {
         if (id === 3221225577) { geo.w = field(value, 'Width')?.value; geo.h = field(value, 'Height')?.value; }
       }
       const texts = [];
-      walkNodes([field(w.body, 'RichTextBlock') ?? field(w.body, 'TextBlock')].filter(Boolean), n => {
+      walkNodes([widgetTextBlock(graph, w)].filter(Boolean), n => {
         for (const [k, v] of n.entries ?? []) if (['Text', 'text'].includes(k.text) && v.tag === 8) texts.push(v.text);
       });
       add({ page: null, master: masterName, record: pack.record, id: w.id, name: field(field(w.body, 'name-block') ?? {}, 'text')?.text ?? '',
@@ -643,8 +648,7 @@ function richRunsDetail(state, cand) {
     const graph = parsePayload(record);
     const widget = graph.objects.get(cand.id);
     if (!widget) return { paragraphs: null, note: `对象 ${cand.id} 不在记录 #${cand.record} 中` };
-    let block = field(widget.body, 'RichTextBlock') ?? field(widget.body, 'TextBlock');
-    if (block?.tag === 3) block = graph.objects.get(block.value)?.body;
+    const block = widgetTextBlock(graph, widget);
     if (!block) return { paragraphs: [], note: '该元件没有文本块' };
     const paragraphs = field(field(block, 'attributed-string') ?? {}, 'Paragraphs')?.items;
     if (!paragraphs) {
@@ -814,6 +818,9 @@ function setBufferWidgetText(input, recordIndex, widgetId, text, { runIndex } = 
 }
 
 function applyPatchItemsToBuffer(initialBuf, items, { sourcePath, sessionState = null }) {
+  if (isRp8Zip(initialBuf)) {
+    throw new Error('Axure RP 8 文件当前仅支持只读解析（rp_inspect / rp-read），不支持写入修改。');
+  }
   let buf = initialBuf;
   const ext = extname(sourcePath).toLowerCase();
   const applied = [];
@@ -2736,6 +2743,8 @@ const sessionHandlers = {
       return {
         view: 'overview',
         file: state.chain.at(-1),
+        version: rpDoc.version,
+        format: rpDoc.format,
         counts: countsOf(rpDoc),
         pages: rpDoc.pages.map(p => ({
           name: p.name,

@@ -8,7 +8,20 @@ import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { readRecords } from './rp-records.mjs';
+import { guidToNetKey } from './rp8-container.mjs';
 import { parsePayload, field, walkNodes } from './parse-payload.mjs';
+
+function detectImageExtension(bytes) {
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return '.png';
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return '.jpg';
+  if (bytes.length >= 4 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) return '.gif';
+  if (bytes.length >= 12 && bytes.subarray(0, 4).toString('ascii') === 'RIFF' && bytes.subarray(8, 12).toString('ascii') === 'WEBP') return '.webp';
+  if (bytes.length >= 4 && bytes[0] === 0x00 && bytes[1] === 0x00 && bytes[2] === 0x01 && bytes[3] === 0x00) return '.ico';
+  if (bytes.length >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4d) return '.bmp';
+  const head = bytes.subarray(0, 128).toString('utf8').trimStart();
+  if (head.startsWith('<svg') || head.startsWith('<?xml')) return '.svg';
+  return '.png';
+}
 
 function recordOwnerLabels(records) {
   const labels = new Map();
@@ -19,7 +32,7 @@ function recordOwnerLabels(records) {
   const docGuids = doc.roots.find(n => n.tag === 0x1e)?.values ?? [];
   const guidToName = new Map();
   for (const obj of doc.objects.values()) {
-    if (obj.className !== 'Axure:PackageInfo') continue;
+    if (obj.className !== 'Axure:PackageInfo' && obj.className !== 'Axure:MasterPackageInfo') continue;
     const pkgId = field(obj.body, 'package-id');
     const pkgGuid = docGuids[(pkgId?.values?.[1] ?? 0) - 1];
     const pkgName = field(obj.body, 'package-name')?.text;
@@ -33,6 +46,9 @@ function recordOwnerLabels(records) {
     const pkgGuid = pkgIdx ? gl[pkgIdx - 1] : null;
     if (pkgGuid && guidToName.has(pkgGuid)) {
       labels.set(r.index, guidToName.get(pkgGuid));
+    } else if (r.rp8?.ownerGuid) {
+      const ownerKey = guidToNetKey(r.rp8.ownerGuid);
+      if (ownerKey && guidToName.has(ownerKey)) labels.set(r.index, guidToName.get(ownerKey));
     }
   }
   return labels;
@@ -111,7 +127,7 @@ export function extractAssets(rpFileOrBuf, outDir) {
 
         const rawBytes = Buffer.from(streamEntry[1].value, 'base64');
         if (!rawBytes.length) return;
-        const rawExt = (extEntry?.[1]?.text || '.png').toLowerCase();
+        const rawExt = (extEntry?.[1]?.text || detectImageExtension(rawBytes)).toLowerCase();
         const ext = rawExt.startsWith('.') ? rawExt : `.${rawExt}`;
         const sha1 = createHash('sha1').update(rawBytes).digest('hex').slice(0, 12);
         const ownerSlug = sanitizeSlug(ownerName);

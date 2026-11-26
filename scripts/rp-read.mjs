@@ -40,10 +40,31 @@ function textBoxLimit(object) {
   return object.className === 'Axure:DiagramObject:TextBox' && limit?.tag === 5 && limit.value <= 2147483647
     ? { maxLength: limit.value } : {};
 }
+// RP 8 的形状/图片/连接线把文字挂在子对象 RichTextPanel（IsContained=true）的 rtf-block 里，
+// 不应把它当成独立顶层元件重复计数，而是把文字块归回宿主元件。
+export function isContainedRichTextPanel(object) {
+  return object?.className === 'Axure:DiagramObject:RichTextPanel' && field(object.body, 'IsContained')?.value === true;
+}
+
+export function widgetTextBlock(graph, object) {
+  if (!object?.body) return undefined;
+  let block = field(object.body, 'RichTextBlock') ?? field(object.body, 'TextBlock') ?? field(object.body, 'rtf-block');
+  if (block?.tag === 3) block = graph?.objects?.get(block.value)?.body;
+  if (block) return block;
+  for (const item of field(object.body, 'diagram-objects')?.items ?? []) {
+    const child = graph?.objects?.get(item.value);
+    if (child?.className !== 'Axure:DiagramObject:RichTextPanel') continue;
+    let childBlock = field(child.body, 'rtf-block') ?? field(child.body, 'RichTextBlock') ?? field(child.body, 'TextBlock');
+    if (childBlock?.tag === 3) childBlock = graph?.objects?.get(childBlock.value)?.body;
+    if (childBlock) return childBlock;
+  }
+  return undefined;
+}
+
 const pairValues = node => (node && Array.isArray(node.values) ? node.values : null);
 // RepeaterStyle is a style object created by native saves, not a diagram
 // widget. Keep the exact legacy Repeater name without matching its helpers.
-const isWidget = o => o.className.startsWith('Axure:DiagramObject:') || o.className === 'Axure:Repeater';
+const isWidget = o => (o.className.startsWith('Axure:DiagramObject:') || o.className === 'Axure:Repeater') && !isContainedRichTextPanel(o);
 const shortType = className => className.replace(/^Axure:(DiagramObject:)?/, '') || className;
 
 // MyStyle → Axure:Style → PropList 里的几何。
@@ -155,7 +176,7 @@ function readInteractions(graph, mapNode, version, widgetsByGuid, panelStates) {
         .map(action => describeAction(graph, action, version, widgetsByGuid, panelStates));
       cases.push({
         description: strOf(field(kase.body, 'Description')) ?? '',
-        disabled: field(kase.body, 'Disabled')?.value === true,
+        disabled: field(kase.body, 'Disabled')?.value === true || field(kase.body, 'IsEnabled')?.value === false,
         ...caseCondition(graph, kase),
         isNewIfGroup: field(kase.body, 'IsNewIfGroup')?.value === true,
         actions
@@ -562,7 +583,7 @@ export function readRp(file, { full = false, path = null, includeMasterWidgets =
 
   const version = detectFileVersion(file);
   const records = readRecords(file);
-  const manifest = readManifest(file);
+  const manifest = version === 8 ? null : readManifest(file);
 
   // 每个记录只解析一次，缓存起来给后面所有查询用。
   const graphs = new Map();
@@ -582,28 +603,45 @@ export function readRp(file, { full = false, path = null, includeMasterWidgets =
     if (guid) recordByPackageGuid.set(guid, record);
   }
 
-  // manifest 的 parts 偏移相对 dataStart，package 指向 8 字节前缀（gzip 流在 +8）。
-  const recordByRel = new Map(records.map(r => [r.offset - 8 - manifest.dataStart, r]));
   const packages = [];
-  const walkManifest = (node, path) => {
-    for (const [key, child] of Object.entries(node.children ?? {})) {
-      const rel = child.parts?.package;
-      const record = rel === undefined ? undefined : recordByRel.get(rel);
-      const entry = {
-        key, guid: unguidKey(key), path: path ? `${path}/${key}` : key,
-        parts: child.parts ?? {},
-        record: record?.index ?? null,
-        className: record?.className ?? null,
-        container: Object.keys(child.children ?? {}).length > 0
-      };
-      packages.push(entry);
-      if (rel !== undefined && !record) {
-        problem('unreadable-record', `manifest 登记了包 ${key}（偏移 ${rel}）但读不出记录`, { key, offset: rel });
-      }
-      walkManifest(child, entry.path);
+  if (version === 8) {
+    // RP 8 没有 LZ4 manifest，直接用 .rppkg 解包附带的包层级和部分表还原出同构 packages 清单。
+    for (const record of records) {
+      if (!record.rp8?.isPackageEntry) continue;
+      const { key, guid, path: pkgPath, parts, container } = record.rp8;
+      packages.push({
+        key: key ?? record.rp8.zipEntry,
+        guid: guid ?? null,
+        path: pkgPath ?? key ?? record.rp8.zipEntry,
+        parts: parts ?? {},
+        record: record.index,
+        className: record.className ?? null,
+        container: Boolean(container),
+      });
     }
-  };
-  walkManifest(manifest.value.root, '');
+  } else {
+    // manifest 的 parts 偏移相对 dataStart，package 指向 8 字节前缀（gzip 流在 +8）。
+    const recordByRel = new Map(records.map(r => [r.offset - 8 - manifest.dataStart, r]));
+    const walkManifest = (node, path) => {
+      for (const [key, child] of Object.entries(node.children ?? {})) {
+        const rel = child.parts?.package;
+        const record = rel === undefined ? undefined : recordByRel.get(rel);
+        const entry = {
+          key, guid: unguidKey(key), path: path ? `${path}/${key}` : key,
+          parts: child.parts ?? {},
+          record: record?.index ?? null,
+          className: record?.className ?? null,
+          container: Object.keys(child.children ?? {}).length > 0
+        };
+        packages.push(entry);
+        if (rel !== undefined && !record) {
+          problem('unreadable-record', `manifest 登记了包 ${key}（偏移 ${rel}）但读不出记录`, { key, offset: rel });
+        }
+        walkManifest(child, entry.path);
+      }
+    };
+    walkManifest(manifest.value.root, '');
+  }
 
   // DesignDocument：PackageInfo 表 + 站点树 + 母版树 + 全局变量。
   const docRecord = records.find(r => r.className === 'Axure:DesignDocument');
@@ -614,16 +652,20 @@ export function readRp(file, { full = false, path = null, includeMasterWidgets =
 
   // guidIndex → PackageInfo（名称 + 类型）。页面和母版共用这一张表。
   const packageInfos = new Map();
+  const packageNameByGuid = new Map();
+  const docGuids = guidsOf(docGraph);
   for (const item of field(docRoot.body, 'PackageInfos')?.items ?? []) {
     const info = docGraph.objects.get(item.value);
     const values = pairValues(field(info?.body ?? {}, 'package-id'));
     if (!values) continue;
+    const name = strOf(field(info.body, 'package-name')) ?? '(未命名)';
     packageInfos.set(values[1], {
-      name: strOf(field(info.body, 'package-name')) ?? '(未命名)',
+      name,
       kind: docRecord.strings[values[0] - 1],
       className: info.className,
       guidIndex: values[1]
     });
+    if (docGuids[values[1] - 1]) packageNameByGuid.set(docGuids[values[1] - 1], name);
   }
 
   // 站点地图 / 母版面板：按树的顺序（含文件夹递归）遍历，比 PackageInfo 列表顺序更贴近 Axure 面板。
@@ -763,7 +805,7 @@ export function readRp(file, { full = false, path = null, includeMasterWidgets =
         name: widgetName(object),
         type: shortType(object.className),
         className: object.className,
-        text: textOf(field(object.body, 'RichTextBlock') ?? field(object.body, 'TextBlock')),
+        text: textOf(widgetTextBlock(graph, object)),
         x: geo.x, y: geo.y, w: geo.w, h: geo.h,
         ...textBoxLimit(object),
         ...(vec ? vec : {}),
@@ -792,7 +834,7 @@ export function readRp(file, { full = false, path = null, includeMasterWidgets =
     const graph = graphs.get(record.index);
     if (!graph) continue;
     const master = [...graph.objects.values()].find(o => o.className === 'Axure:Master');
-    const name = strOf(field(master?.body ?? {}, 'name')) ?? `#${record.index}`;
+    const name = strOf(field(master?.body ?? {}, 'name')) ?? packageNameByGuid.get(guidsOf(graph)[1]) ?? `#${record.index}`;
     visitDiagram(graph, graph.objects.get(field(master?.body ?? {}, 'diagram')?.value), [`母版:${name}`]);
   }
   // 保留未被页面引用的状态记录，便于诊断孤儿 PanelState 内容。
@@ -860,7 +902,7 @@ export function readRp(file, { full = false, path = null, includeMasterWidgets =
         type: shortType(object.className),
         className: object.className,
         x: geo.x, y: geo.y, w: geo.w, h: geo.h,
-        text: textOf(field(object.body, 'RichTextBlock') ?? field(object.body, 'TextBlock')),
+        text: textOf(widgetTextBlock(graph, object)),
         ...textBoxLimit(object),
         ...(vec ? vec : {}),
       };
@@ -922,7 +964,7 @@ export function readRp(file, { full = false, path = null, includeMasterWidgets =
     version,
     format: `${versionLabel(version)} .rp`,
     bytes: file.length,
-    dataStart: manifest.dataStart,
+    dataStart: manifest ? manifest.dataStart : null,
     records: {
       total: records.length,
       parsed: graphs.size,
@@ -964,7 +1006,8 @@ const indent = (text, pad) => text.split('\n').map(line => pad + line).join('\n'
 
 export function formatRpSummary(rp, { full = false } = {}) {
   const lines = [];
-  lines.push(`# ${rp.path ?? '(buffer)'}  （${humanBytes(rp.bytes)}，manifest dataStart=${rp.dataStart}）`);
+  const containerInfo = rp.dataStart === null ? `${rp.format} ZIP 容器` : `manifest dataStart=${rp.dataStart}`;
+  lines.push(`# ${rp.path ?? '(buffer)'}  （${humanBytes(rp.bytes)}，${containerInfo}）`);
   lines.push(`记录 ${rp.records.total} 条（可解析 ${rp.records.parsed}${rp.records.xml.length ? `，XML：${rp.records.xml.join(', ')}` : ''}）、包 ${rp.counts.packages} 个`);
   lines.push('');
 

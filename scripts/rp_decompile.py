@@ -665,6 +665,7 @@ for (const r of recs) {
   const g = parsePayload(r);
   for (const o of g.objects.values()) {
     if (!o.className?.startsWith('Axure:DiagramObject:')) continue;
+    if (o.className === 'Axure:DiagramObject:RichTextPanel' && field(o.body, 'IsContained')?.value === true) continue;
     const wname = field(field(o.body, 'name-block') ?? {}, 'text')?.text ?? '';
     const st = g.objects.get(field(o.body, 'MyStyle')?.value);
     const props = {};
@@ -2293,6 +2294,7 @@ for (let i = recs.length - 1; i >= 0; i--) {
   let dirty = false;
   for (const o of g.objects.values()) {
     if (!o.className?.startsWith('Axure:DiagramObject:')) continue;
+    if (o.className === 'Axure:DiagramObject:RichTextPanel' && field(o.body, 'IsContained')?.value === true) continue;
     const p = patchesByKey.get(`${r.index}:${o.id}`);
     if (!p) continue;
     const st = g.objects.get(field(o.body, 'MyStyle')?.value);

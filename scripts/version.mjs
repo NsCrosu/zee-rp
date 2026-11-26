@@ -1,14 +1,16 @@
 // Axure 版本边界：文件头识别 + 目标版本解析 + 宿主/模板/安装根按版本绑定。
 //
-// 文件头结构：magic 0xAC 0xEF + u16 LE 版本号。
-//   Axure RP 9  -> ac ef 09 00
-//   Axure RP 11 -> ac ef 0b 00
+// 文件头结构：
+//   Axure RP 8  -> ZIP 归档（PK\x03\x04，内含 8.x.version 与 .rppkg，当前仅支持只读解析）
+//   Axure RP 9  -> magic 0xAC 0xEF + u16 LE 09 00
+//   Axure RP 11 -> magic 0xAC 0xEF + u16 LE 0b 00
 // 版本号是「文件自己的属性」。写侧的字段编码必须跟它走，不能按「本机此刻开着哪个 Axure」猜，
 // 也不能只改文件头当降级器——两版的字段类型与值语义都不同（见 version-fields.mjs）。
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { isRp8Zip } from './rp8-container.mjs';
 
 export const DEFAULT_VERSION = 11;
 export const MAGIC0 = 0xac;
@@ -70,8 +72,9 @@ function spec(version) {
 }
 
 export function supportedVersions() { return [9, 11]; }
+export function readableVersions() { return [8, 9, 11]; }
 export function versionSpec(version) { return spec(version); }
-export function versionLabel(version) { return spec(version).label; }
+export function versionLabel(version) { return Number(version) === 8 ? 'Axure RP 8' : spec(version).label; }
 export function bundleId(version) { return spec(version).bundleId; }
 export function installRoot(version) {
   const v = spec(version);
@@ -96,15 +99,16 @@ export function installRoot(version) {
   return join(v.appPath, 'Contents/Resources/DefaultSettings');
 }
 
-// 从 .rp 字节流读版本；不是 Axure 容器或版本未知时抛错（不猜）。
+// 从 .rp 字节流读版本；支持 RP 8（ZIP 分页容器，只读）与 RP 9/11（AC EF 容器），未知格式直接抛错。
 export function detectFileVersion(file) {
   if (!file || file.length < 8) throw new Error('Not an Axure .rp container: too short');
-  if (file[0] !== MAGIC0 || file[1] !== MAGIC1) {
-    throw new Error(`Not an Axure .rp container: magic ${file[0]?.toString(16)} ${file[1]?.toString(16)} != ac ef`);
+  if (file[0] === MAGIC0 && file[1] === MAGIC1) {
+    const version = file.readUInt16LE(2);
+    spec(version);                       // 未支持的版本在这里抛错
+    return version;
   }
-  const version = file.readUInt16LE(2);
-  spec(version);                       // 未支持的版本在这里抛错
-  return version;
+  if (isRp8Zip(file)) return 8;
+  throw new Error(`Not an Axure .rp container: magic ${file[0]?.toString(16)} ${file[1]?.toString(16)} != ac ef`);
 }
 
 export function tryDetectFileVersion(file) {

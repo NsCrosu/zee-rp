@@ -387,7 +387,7 @@ export async function exportPrototype({ rp, output, cwd, projectDir }) {
     } finally {
       closeSync(fd);
     }
-    if (!rpVersion) {
+    if (rpVersion !== 9 && rpVersion !== 11) {
       throw Object.assign(new Error('无法识别 RP9 或 RP11 的文件头。'), { code: 'E_HTML_RP' });
     }
     stage = 'output';

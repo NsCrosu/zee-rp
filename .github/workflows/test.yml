@@ -21,6 +21,7 @@ jobs:
       - name: Check browser runtime
         run: test -x /usr/bin/google-chrome
       - run: npm test
+      - run: npm run test:rp8
       - run: npm run test:styles
       - run: npm run test:sync
       - run: npm run test:studio-ai

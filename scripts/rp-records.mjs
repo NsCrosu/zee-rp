@@ -1,8 +1,10 @@
 import { gunzipSync, gzipSync } from 'node:zlib';
+import { isRp8Zip, readRp8Records } from './rp8-container.mjs';
 
-// RP11 样本：8B 外层头 + [01][varuint 原始长度][varuint 压缩长度][LZ4 block]。
+// RP9/RP11 样本：8B 外层头 + [01][varuint 原始长度][varuint 压缩长度][LZ4 block]。
 // 注意 encodeManifest 返回的是「8B 外层头 + 编码块」整体，长度就等于新的 dataStart。
 export function readManifest(file) {
+  if (isRp8Zip(file)) throw new Error('Axure RP 8 文件采用 ZIP 分页容器，不含 RP 9/11 manifest，当前仅支持只读解析');
   const dataStart = 8 + file.readUInt32LE(4);
   if (file[8] !== 1) throw new Error('Unsupported manifest encoding');
   let p = 9;
@@ -100,11 +102,13 @@ export function parseRecord(raw) {
 // 扫描 gzip 成员定位记录。记录之间的 4 字节前缀本身也带 gzip 魔数，偶尔会自成合法 gzip 流，
 // 解压后却不是记录（例如 xml:BreakingChanges）——这种假阳性要跳过，不能中断整份文件的读取。
 //
-// 两种容器都支持：
-//   · .rp / .rppkg：以 AC EF 开头，前面有 LZ4 manifest（dataStart = 8 + u32LE(file[4])）
+// 三种容器都支持：
+//   · RP 8 .rp：ZIP 归档，内部用 4096B 分页 .rppkg 封装同一套 0xC351 二进制记录（只读）
+//   · RP 9/11 .rp / .rppkg：以 AC EF 开头，前面有 LZ4 manifest（dataStart = 8 + u32LE(file[4])）
 //   · .rplib 控件库：**没有 manifest**，是纯粹的 [4B 长度][gzip 记录] 流，从偏移 0 开始
 // 只认 .rp 会让所有控件库读取失败，而条件/中继器等关键样本恰恰只在控件库里。
 export function readRecords(file) {
+  if (isRp8Zip(file)) return readRp8Records(file, parseRecord);
   const isRp = file[0] === 0xac && file[1] === 0xef;
   const isBareStream = !isRp && file.length > 4 && file.readUInt32LE(4) > 0;
   if (!isRp && !isBareStream) throw new Error('Not an Axure .rp / .rplib file');

@@ -743,8 +743,13 @@ const LIB_SCRIPTS = [
   },
   {
     "script": "rp-records.mjs",
-    "summary": ".rp 记录流读写核心库（manifest/记录解析/替换/插入/追加），无 CLI 入口",
+    "summary": ".rp 记录流读写核心库（manifest/记录解析/替换/插入/追加；含 RP 8 只读分发），无 CLI 入口",
     "evidence": "internal"
+  },
+  {
+    "script": "rp8-container.mjs",
+    "summary": "Axure RP 8 只读容器解包库（纯 Node ZIP 解析与 4096 字节分页 .rppkg 流读取），无 CLI 入口",
+    "evidence": "structure"
   },
   {
     "script": "parse-payload.mjs",

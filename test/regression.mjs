@@ -221,7 +221,9 @@ try {
       cwd: root, encoding: 'utf8', shell: process.platform === 'win32',
     });
     assert.equal(packed.status, 0, packed.error?.message || packed.stderr);
-    const paths = new Set(JSON.parse(packed.stdout)[0].files.map(file => file.path));
+    const parsedPack = JSON.parse(packed.stdout);
+    const packMeta = Array.isArray(parsedPack) ? parsedPack[0] : Object.values(parsedPack)[0];
+    const paths = new Set(packMeta.files.map(file => file.path));
     assert.ok(paths.has('test/host-lifecycle-check.mjs'));
     const runtime = releasePaths().filter(path => /^(bin|scripts|studio)\//.test(path));
     const { scripts } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));

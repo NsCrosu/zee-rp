@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
-import { readRp } from '../scripts/rp-read.mjs';
+import { readRp, widgetTextBlock } from '../scripts/rp-read.mjs';
 import { readRecords } from '../scripts/rp-records.mjs';
 import { parsePayload, field, walkNodes } from '../scripts/parse-payload.mjs';
 import { buildNodeIndex, canonicalJson, computeContentHash, sha256 } from './document.mjs';
@@ -79,8 +79,7 @@ function extractWidgetDetail(graph, obj, baseInfo) {
     }
   }
 
-  let block = field(obj.body, 'RichTextBlock') ?? field(obj.body, 'TextBlock');
-  if (block?.tag === 3) block = graph.objects.get(block.value)?.body;
+  const block = widgetTextBlock(graph, obj);
   if (block) {
     const paragraphs = field(field(block, 'attributed-string') ?? {}, 'Paragraphs')?.items;
     if (Array.isArray(paragraphs) && paragraphs.length > 0) {

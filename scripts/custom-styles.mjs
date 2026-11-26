@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { readRecords, encodeRecord, replaceRecord } from './rp-records.mjs';
+import { isRp8Zip } from './rp8-container.mjs';
 import { parsePayload, encodePayload, field, walkNodes } from './parse-payload.mjs';
 import { assertNotProtected } from './engine.mjs';
 
@@ -76,6 +77,7 @@ function editor(record) {
 }
 
 function replace(file, record, edit) {
+  if (isRp8Zip(file)) throw new Error('Axure RP 8 文件当前仅支持只读查看样式，不支持写入修改');
   const raw = encodeRecord(record, edit.strings, encodePayload(edit.graph.roots));
   if (file[0] === 0xac && file[1] === 0xef) return replaceRecord(file, record, raw);
   // .rplib is a bare length-prefixed gzip stream, without an RP manifest.
